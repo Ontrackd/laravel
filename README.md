@@ -39,11 +39,14 @@ comments, on your own machine while you build and on the previews you share with
 
 - **Comments pinned to code.** Each element knows the Blade file and line that rendered it. With
   Inertia, React, Vue and Svelte components are pinned to their own file too.
+- **More than a click.** Reviewers can draw on the page (pen, arrows, shapes, text), leave a note
+  about the whole project, or record a multi-step bug with the clicks, failed requests and console
+  errors, and their camera or voice if they like.
 - **Reviewers don't need an account.** Send a client a review link and they comment straight on the
   preview. You see everything in one dashboard.
 - **Your agent can do the fixes.** Claude Code, Cursor, Codex and friends read the open comments over
   MCP, with the exact lines to change, and mark each one resolved when it's done.
-  [Connect your agent](https://ontrackd.com/docs/agent/).
+  [Connect your agent](#connect-your-agent).
 - **Nothing in production.** Keep the project secret out of production and the package adds nothing
   to your pages there.
 
@@ -115,6 +118,56 @@ The map is written to `.feedback/` before it goes up, so add that folder to your
 If you set this up before the rename, `FEEDBACK_SECRET`, `FEEDBACK_INJECT`, `@feedback` and `php artisan feedback:manifest` still work.
 
 [Sharing a preview](https://ontrackd.com/docs/share-a-preview/) covers allowed sites and review links.
+
+## Connect your agent
+
+Your agent reads the comments over MCP. Add one address and sign in from the browser with your
+ontrackd account. Nothing to install in the app, and no secret in your repository.
+
+```bash
+# Claude Code: then run /mcp and choose ontrackd to sign in
+claude mcp add --transport http ontrackd https://api.ontrackd.com/mcp
+
+# Codex
+codex mcp add ontrackd --url https://api.ontrackd.com/mcp
+codex mcp login ontrackd
+```
+
+Cursor takes the same address in `.cursor/mcp.json`:
+
+```json
+{ "mcpServers": { "ontrackd": { "url": "https://api.ontrackd.com/mcp" } } }
+```
+
+When you sign in, you pick the projects it may see and what it may do: reading is always allowed,
+resolving is on, replying is off until you turn it on. Then ask it:
+
+> Use ontrackd: get the open feedback as a work order, make the changes, and resolve each comment
+> when it is done.
+
+| Tool | What it does |
+|---|---|
+| `get_feedback_tasks` | The work order: each comment with its Blade file and line and the reviewer's words, recordings with their journey, notes, and the screenshots and drawings. |
+| `list_feedback` | The comments, with file, line, status, author and branch. |
+| `search_feedback` | Finds comments by their text. |
+| `get_feedback_context` | The projects it may see, and how many comments are open. |
+| `resolve_feedback` | Marks a comment resolved once it's fixed. The reviewer sees it. |
+| `reply_feedback` | Replies in your name, once you allow replies. |
+
+For a Standalone (end-to-end encrypted) project, or comments that never leave your machine, use
+the server that comes with the npm package instead: run `npx feedback-mcp init` in your app and
+give your agent the line it prints. [Connect your agent](https://ontrackd.com/docs/agent/) covers
+VS Code, Claude Desktop, Windsurf and personal tokens for CI.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `npx ontrackd init` | Installs both packages, adds the Vite plugin, connects a project and registers the MCP server with your agents. |
+| `php artisan ontrackd:manifest` | On a preview deploy, after `npm run build`: maps elements to Blade lines and uploads the map. `--no-push` writes it without uploading. |
+| `npx ontrackd link` | Signs in, picks a project and saves its secret, if you didn't use `init`. |
+| `npx ontrackd pull` | Without an agent: brings the comments left on previews into your dev server's panel. |
+| `npx feedback-mcp init` | Prints the line to give your agent for the local MCP server. |
 
 ## Good to know
 
