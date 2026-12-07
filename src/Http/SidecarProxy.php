@@ -29,15 +29,30 @@ final class SidecarProxy
             'content-type' => $request->header('content-type'),
             'accept' => $request->header('accept'),
         ]);
-        if ($path === '__fb' || str_starts_with($path, '__fb/')) {
-            $refusal = self::guard($request, $path, $port, $headers);
+        // The sidecar resolves dot segments and treats a backslash as a slash, and Laravel matches
+        // routes on the decoded path: judge every proxied path in both spellings, before any gate.
+        $decoded = strtolower(rawurldecode($path));
+        // The HTTP client expands URI templates in the URL it sends (a literal {x} is deleted), so a
+        // brace or a control character would make the sent path differ from the checked one: refused.
+        foreach ([strtolower($path), $decoded] as $spelling) {
+            if (preg_match('/[{}\x00-\x1f\x7f]|%7b|%7d/', $spelling)) {
+                return response("Feedback request refused\n", 403, ['content-type' => 'text/plain; charset=utf-8', 'cache-control' => 'no-store']);
+            }
+        }
+        foreach ([strtolower($path), $decoded] as $spelling) {
+            if (str_contains($spelling, '\\') || str_contains($spelling, '%5c') || preg_match('#(^|/)\.\.?(/|$)#', $spelling)) {
+                return response("Feedback request refused\n", 403, ['content-type' => 'text/plain; charset=utf-8', 'cache-control' => 'no-store']);
+            }
+        }
+        if ($decoded === '__fb' || str_starts_with($decoded, '__fb/')) {
+            $refusal = self::guard($request, $decoded, $port, $headers);
             if ($refusal !== null) return response($refusal, 403, ['content-type' => 'text/plain; charset=utf-8', 'cache-control' => 'no-store']);
         }
 
         $target = "http://127.0.0.1:$port/" . $path;
         if ($request->getQueryString()) $target .= '?' . $request->getQueryString();
 
-        $forwarded = Http::withHeaders($headers)->withBody($request->getContent(), $request->header('content-type') ?? 'application/octet-stream')
+        $forwarded = Http::withHeaders($headers)->withOptions(['allow_redirects' => false])->withBody($request->getContent(), $request->header('content-type') ?? 'application/octet-stream')
             ->send($request->method(), $target);
 
         $passed = ['content-type' => $forwarded->header('content-type'), 'cache-control' => $forwarded->header('cache-control') ?: 'no-store'];
@@ -50,6 +65,16 @@ final class SidecarProxy
      * served private, inert and (a document) as a download.
      */
     private const PASSED_HEADERS = ['content-disposition', 'x-content-type-options', 'content-security-policy', 'cross-origin-resource-policy'];
+
+    /**
+     * Top-level names public DNS never delegates. The machine's resolver can still answer for them (rogue
+     * Wi-Fi, a corporate `.internal` zone, a router under `.home.arpa`), so one counts for the connect routes
+     * and the encrypted mode only as the APP_URL host. `.local` (mDNS) and every public TLD never do.
+     */
+    private const RESERVED_LOCAL_SUFFIXES = ['.test', '.internal', '.home.arpa'];
+
+    /** What a refused connect request is told: how to connect anyway. Never the Host it was sent. */
+    private const CONNECT_REFUSAL = "Connect from the app on this computer at http://localhost, or add ONTRACKD_SECRET to your env file by hand.\n";
 
     /**
      * The checks the package's dev middleware makes, or why the request is refused.
@@ -78,16 +103,53 @@ final class SidecarProxy
         $sameOrigin = is_string($origin) && strtolower((string) preg_replace('#^https?://#i', '', $origin)) === $host;
         if ($site === 'cross-site' || ($origin !== null && !$sameOrigin)) return "Cross-origin feedback request refused\n";
 
+        // The developer's own names: loopback and *.localhost, or the APP_URL host under a reserved local
+        // TLD (Herd and Valet serve http://<app>.test). Any other APP_URL host widens only the Host check.
+        $developerName = in_array($hostname, ['localhost', '127.0.0.1', '[::1]'], true) || str_ends_with($hostname, '.localhost');
+        foreach (self::RESERVED_LOCAL_SUFFIXES as $suffix) {
+            if ($appHost !== '' && $hostname === $appHost && strlen($hostname) > strlen($suffix) && str_ends_with($hostname, $suffix)) $developerName = true;
+        }
+
+        // The connect routes hand out a project secret and write .env: the developer's own browser only,
+        // with or without remote mode (the sidecar sees every request from here as loopback).
+        if (str_starts_with($path, '__fb/connect') && !self::developer($request, $developerName, $site)) {
+            return self::CONNECT_REFUSAL;
+        }
+        // The sidecar wants a capability on the connect routes and trusts nothing else that reaches
+        // it from loopback: attached only for the developer. No client header is ever forwarded
+        // (only content-type and accept are), so a forged copy cannot arrive, and the token is
+        // never written to a response or a log.
+        if (str_starts_with($path, '__fb/connect/')) {
+            $capability = base_path(".feedback/private/connect-$port.json");
+            $saved = is_file($capability) ? json_decode((string) @file_get_contents($capability), true) : null;
+            if (is_array($saved) && ($saved['port'] ?? null) === $port && is_string($saved['token'] ?? null) && preg_match('/^[a-f0-9]{64}$/', $saved['token'])) {
+                $headers['x-feedback-connect'] = $saved['token'];
+            }
+        }
+
         $access = base_path(".feedback/sidecar-access-$port.json");
         if (!is_file($access)) return null;
-        // The developer: a loopback connection under a local name, not relayed by a tunnel or proxy
-        // that names another client. Under Sail/Docker the connection is the container gateway,
-        // so remote mode does not recognise the developer there (local-only mode is unaffected).
-        // Every client-address header is judged by its value, as in requestGuards.ts: a local TLS
-        // proxy (nginx: X-Real-IP and X-Forwarded-For) names loopback; another address, `unknown`,
-        // an empty value or a Forwarded element without for= is relayed.
+        $developer = self::developer($request, $developerName, $site);
+        if (!$developer) return $path === '__fb/health' ? null : "Encrypted feedback is only available from the developer's own browser on this machine\n";
+        $saved = json_decode((string) @file_get_contents($access), true);
+        if (is_array($saved) && ($saved['port'] ?? null) === $port && is_string($saved['token'] ?? null) && preg_match('/^[a-f0-9]{64}$/', $saved['token'])) {
+            $headers['authorization'] = 'Bearer ' . $saved['token'];
+        }
+        return null;
+    }
+
+    /**
+     * The developer: a loopback connection under a loopback name or a reserved local APP_URL host, not relayed by a tunnel or proxy
+     * that names another client. Under Sail/Docker the connection is the container gateway,
+     * so remote mode does not recognise the developer there (local-only mode is unaffected).
+     * Every client-address header is judged by its value, as in requestGuards.ts: a local TLS
+     * proxy (nginx: X-Real-IP and X-Forwarded-For) names loopback; another address, `unknown`,
+     * an empty value or a Forwarded element without for= is relayed.
+     */
+    private static function developer(Request $request, bool $developerName, ?string $site): bool
+    {
         $relayed = false;
-        foreach (['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip', 'fly-client-ip', 'forwarded'] as $name) {
+        foreach (['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip', 'fly-client-ip', 'forwarded', 'x-feedback-tunnel'] as $name) {
             foreach ($request->headers->all($name) as $value) {
                 foreach (explode(',', (string) $value) as $element) {
                     $addresses = [$element];
@@ -105,15 +167,9 @@ final class SidecarProxy
                 }
             }
         }
-        $developer = $localName && !$relayed
+        return $developerName && !$relayed
             && in_array($request->server('REMOTE_ADDR'), ['127.0.0.1', '::1', '::ffff:127.0.0.1'], true)
             && ($site === null || $site === 'same-origin' || $site === 'none');
-        if (!$developer) return $path === '__fb/health' ? null : "Encrypted feedback is only available from the developer's own browser on this machine\n";
-        $saved = json_decode((string) @file_get_contents($access), true);
-        if (is_array($saved) && ($saved['port'] ?? null) === $port && is_string($saved['token'] ?? null) && preg_match('/^[a-f0-9]{64}$/', $saved['token'])) {
-            $headers['authorization'] = 'Bearer ' . $saved['token'];
-        }
-        return null;
     }
 
     /** One client address as a header carries it (quotes, brackets and a port removed), on loopback. */

@@ -82,13 +82,16 @@ anything and leave a comment. That's it: the service provider registers itself, 
 added to every HTML page just before `</head>`. If you'd rather place it yourself, set
 `ONTRACKD_INJECT=false` and put `@ontrackd` in your layout's `<head>`.
 
-Without an account, comments stay on your machine. To share previews and work with your team,
-[create a free account](https://app.ontrackd.com), make a project, and copy its secret from the
-**Setup** tab into `.env`:
+Using ontrackd needs a free account. Open your app with `npm run dev` running: the tool asks you to
+**Connect a project**, opens the dashboard to pick or create one, and can write `ONTRACKD_SECRET`
+into `.env` for you. Or [create a free account](https://app.ontrackd.com), make a project, and copy
+its secret from the **Setup** tab into `.env`:
 
 ```ini
 ONTRACKD_SECRET=sk_prj_…
 ```
+
+Connecting a project and encrypted feedback work on `localhost`, or on an `APP_URL` host under `.test`, `.internal` or `.home.arpa`.
 
 Your dev server then asks you to sign in once, and your comments go to the project. Nothing to
 register: `127.0.0.1:8000`, `localhost` and Herd or Valet's `*.test` domains work on any port.
