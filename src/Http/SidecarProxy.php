@@ -115,11 +115,11 @@ final class SidecarProxy
         if (str_starts_with($path, '__fb/connect') && !self::developer($request, $developerName, $site)) {
             return self::CONNECT_REFUSAL;
         }
-        // The sidecar wants a capability on the connect routes and trusts nothing else that reaches
-        // it from loopback: attached only for the developer. No client header is ever forwarded
-        // (only content-type and accept are), so a forged copy cannot arrive, and the token is
-        // never written to a response or a log.
-        if (str_starts_with($path, '__fb/connect/')) {
+        // The sidecar wants a capability on the connect routes, and serves agents' fixes and team-only
+        // notes only with it (the fix check): attached on every request from the developer's own
+        // browser, never for anyone else. No client header is ever forwarded (only content-type and
+        // accept are), so a forged copy cannot arrive, and the token is never written to a response or a log.
+        if (self::developer($request, $developerName, $site)) {
             $capability = base_path(".feedback/private/connect-$port.json");
             $saved = is_file($capability) ? json_decode((string) @file_get_contents($capability), true) : null;
             if (is_array($saved) && ($saved['port'] ?? null) === $port && is_string($saved['token'] ?? null) && preg_match('/^[a-f0-9]{64}$/', $saved['token'])) {
